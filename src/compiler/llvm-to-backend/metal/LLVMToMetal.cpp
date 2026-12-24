@@ -47,6 +47,7 @@
 #include <llvm/Transforms/Scalar/LoopRotation.h>
 #include <llvm/Transforms/Scalar/LoopSimplifyCFG.h>
 #include <llvm/Transforms/Scalar/SROA.h>
+#include <llvm/Transforms/Scalar/Scalarizer.h>
 #include <llvm/Transforms/Scalar/SimplifyCFG.h>
 #include <llvm/Transforms/Scalar/StructurizeCFG.h>
 
@@ -635,6 +636,12 @@ bool LLVMToMetalTranslator::translateToBackendFormat(llvm::Module& FlavoredModul
     llvm::AlwaysInlinerPass{}.run(FlavoredModule, MAM);
 
     llvm::FunctionPassManager FPM;
+    {
+      llvm::ScalarizerPassOptions ScalarizerOpts;
+      ScalarizerOpts.ScalarizeLoadStore = true;
+      ScalarizerOpts.ScalarizeVariableInsertExtract = true;
+      FPM.addPass(llvm::ScalarizerPass(ScalarizerOpts));
+    }
     FPM.addPass(llvm::PromotePass());
     FPM.addPass(ExpandIntrinsics());
     FPM.addPass(llvm::LowerSwitchPass());
