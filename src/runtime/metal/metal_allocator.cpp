@@ -15,6 +15,8 @@
 #include "hipSYCL/common/debug.hpp"
 
 #include <Metal/Metal.hpp>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -250,7 +252,7 @@ void *metal_allocator::raw_allocate_usm(
   if (!buffer) {
     return nullptr;
   }
-  void* host_ptr = buffer->contents();
+  void* host_ptr = reinterpret_cast<void*>(buffer->gpuAddress() - _delta);
   auto block = usm_block{
     .buffer = buffer,
     .alloc_type = usm_alloc_type::shared,
@@ -270,7 +272,7 @@ metal_allocator::raw_allocate_optimized_host(
   if (!buffer) {
     return nullptr;
   }
-  void* host_ptr = buffer->contents();
+  void* host_ptr = reinterpret_cast<void*>(buffer->gpuAddress() - _delta);
   auto block = usm_block{
     .buffer = buffer,
     .alloc_type = usm_alloc_type::host,
@@ -289,8 +291,14 @@ void metal_allocator::raw_free(void *mem)
   auto it = _ptr_to_block.find(mem);
   if (it != _ptr_to_block.end()) {
     if(it->second.buffer) {
+      const bool aliased = !_device->hasUnifiedMemory() && it->second.alloc_type != usm_alloc_type::device;
+      const size_t length = it->second.buffer->length();
       remove_from_residency_set(lock, it->second.buffer);
       it->second.buffer->release();
+      if (aliased) {
+        // Drop the alias and put the reservation back.
+        mmap(mem, length, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+      }
     } else {
       std::free(mem);
     }
@@ -349,6 +357,29 @@ MTL::Buffer* metal_allocator::alloc_buffer(size_t size_bytes) {
   std::lock_guard<std::mutex> lock{_mutex};
   const size_t aligned = align_up(size_bytes, _page_size);
   const size_t stride  = metal_gpu_stride(aligned, _page_size);
+  if (!_device->hasUnifiedMemory()) {
+    MTL::Buffer* aliased = _device->newBuffer(aligned, MTL::ResourceStorageModeShared);
+    if (!aliased) {
+      return nullptr;
+    }
+    mach_vm_address_t canonical = aliased->gpuAddress() - _delta;
+    const auto region_begin = reinterpret_cast<uintptr_t>(_mmap_region->_base);
+    if (canonical < region_begin || canonical + aligned > region_begin + _mmap_region->_mmap_size) {
+      HIPSYCL_DEBUG_ERROR << "metal_allocator: GPU address outside the reserved host region" << std::endl;
+      aliased->release();
+      return nullptr;
+    }
+    vm_prot_t cur_prot = 0, max_prot = 0;
+    kern_return_t kr = mach_vm_remap(mach_task_self(), &canonical, aligned, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                                     mach_task_self(), reinterpret_cast<mach_vm_address_t>(aliased->contents()), FALSE,
+                                     &cur_prot, &max_prot, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) {
+      HIPSYCL_DEBUG_ERROR << "metal_allocator: mach_vm_remap failed: " << kr << std::endl;
+      aliased->release();
+      return nullptr;
+    }
+    return aliased;
+  }
   void* region_ptr = nullptr;
   size_t delta = 0;
   MTL::Buffer* buffer = nullptr;
