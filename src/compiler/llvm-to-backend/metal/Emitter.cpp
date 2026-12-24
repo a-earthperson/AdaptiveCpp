@@ -243,10 +243,6 @@ uint3 __acpp_sscp_metal_num_groups [[threadgroups_per_grid]];
 uint3 __acpp_sscp_metal_local_id [[thread_position_in_threadgroup]];
 uint3 __acpp_sscp_metal_local_size [[threads_per_threadgroup]];
 
-threadgroup void * constant __acpp_sscp_metal_dynamic_local_memory [[threadgroup(0)]];
-constant uint& constant __acpp_sscp_metal_dynamic_local_memory_size [[buffer(0)]];
-constant long& constant __acpp_sscp_metal_gpu_to_host_addr_diff [[buffer(1)]];
-device uint* constant __acpp_sscp_metal_atomic64_lock_base [[buffer(2)]];
 
 )__";
 
@@ -524,6 +520,20 @@ bool MetalEmitter::emitSignature(Function& F) {
         os << typeName << " " << valueName(&A);
       }
     }
+  }
+
+  // Context values: bindings on the kernel, plain parameters on every other function.
+  if (!first) os << ", ";
+  if (isKernel) {
+    os << "threadgroup void* __acpp_sscp_metal_dynamic_local_memory [[threadgroup(0)]], "
+          "constant uint& __acpp_sscp_metal_dynamic_local_memory_size [[buffer(0)]], "
+          "constant long& __acpp_sscp_metal_gpu_to_host_addr_diff [[buffer(1)]], "
+          "device uint* __acpp_sscp_metal_atomic64_lock_base [[buffer(2)]]";
+  } else {
+    os << "threadgroup void* __acpp_sscp_metal_dynamic_local_memory, "
+          "constant uint& __acpp_sscp_metal_dynamic_local_memory_size, "
+          "constant long& __acpp_sscp_metal_gpu_to_host_addr_diff, "
+          "device uint* __acpp_sscp_metal_atomic64_lock_base";
   }
 
   os << ")\n{\n";
@@ -1350,6 +1360,10 @@ bool MetalEmitter::emitCallInstruction(const CallInst* CI, const std::string& na
       callExpr += ", ";
     }
     callExpr += emitExpr(CI->getArgOperand(i));
+  }
+  if (!callee->isDeclaration()) {
+    if (argsSize > 0) callExpr += ", ";
+    callExpr += "__acpp_sscp_metal_dynamic_local_memory, __acpp_sscp_metal_dynamic_local_memory_size, __acpp_sscp_metal_gpu_to_host_addr_diff, __acpp_sscp_metal_atomic64_lock_base";
   }
   callExpr += ")";
 
